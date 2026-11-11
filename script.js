@@ -14,21 +14,30 @@
     } else {
       root.removeAttribute("data-theme");
     }
+
+    if (themeToggle) {
+      var dark = theme === "dark" ||
+        (!theme && window.matchMedia("(prefers-color-scheme: dark)").matches);
+      themeToggle.setAttribute("aria-label", dark ? "switch to light theme" : "switch to dark theme");
+    }
   }
 
   var savedTheme = null;
   try { savedTheme = localStorage.getItem(STORAGE_KEY); } catch (e) {}
-  if (savedTheme) applyTheme(savedTheme);
+  applyTheme(savedTheme);
 
   if (themeToggle) {
-    themeToggle.addEventListener("click", function () {
-      var current = root.getAttribute("data-theme");
-      var systemDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-      var effectiveDark = current ? current === "dark" : systemDark;
-      var next = effectiveDark ? "light" : "dark";
-      applyTheme(next);
-      try { localStorage.setItem(STORAGE_KEY, next); } catch (e) {}
-    });
+    themeToggle.addEventListener("click", toggleTheme);
+  }
+
+  function toggleTheme() {
+    var current = root.getAttribute("data-theme");
+    var systemDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+    var effectiveDark = current ? current === "dark" : systemDark;
+    var next = effectiveDark ? "light" : "dark";
+    applyTheme(next);
+    try { localStorage.setItem(STORAGE_KEY, next); } catch (e) {}
+    return next;
   }
 
   /* ---------- typing intro ---------- */
@@ -38,28 +47,44 @@
 
   function typeText(el, text, speed, cb) {
     if (prefersReduced) { el.textContent = text; if (cb) cb(); return; }
+
     var i = 0;
-    (function step() {
-      el.textContent = text.slice(0, i);
-      i++;
-      if (i <= text.length) {
-        setTimeout(step, speed);
+    var nextAt = 0;
+
+    function frame(now) {
+      if (!nextAt) nextAt = now + 140;
+
+      if (now >= nextAt && i < text.length) {
+        i++;
+        el.textContent = text.slice(0, i);
+        // a little jitter keeps the rhythm from feeling mechanical
+        nextAt = now + speed * (0.7 + Math.random() * 0.7);
+      }
+
+      if (i < text.length) {
+        requestAnimationFrame(frame);
       } else if (cb) {
         cb();
       }
-    })();
+    }
+
+    requestAnimationFrame(frame);
   }
 
   if (typedEl && bootOutput) {
     function runBoot() {
-      typeText(typedEl, COMMAND, 90, function () {
+      typeText(typedEl, COMMAND, 85, function () {
         setTimeout(function () {
           bootOutput.innerHTML =
             '<div>kashyap agarwal</div><div class="role">EE undergrad, VJTI</div>';
-        }, 250);
+        }, 220);
       });
     }
-    runBoot();
+    if (prefersReduced) {
+      runBoot();
+    } else {
+      setTimeout(runBoot, 260);
+    }
   }
 
   /* ---------- scrollspy ---------- */
@@ -75,8 +100,12 @@
           var tab = tabs.find(function (t) { return t.dataset.target === entry.target.id; });
           if (!tab) return;
           if (entry.isIntersecting) {
-            tabs.forEach(function (t) { t.classList.remove("active"); });
+            tabs.forEach(function (t) {
+              t.classList.remove("active");
+              t.removeAttribute("aria-current");
+            });
             tab.classList.add("active");
+            tab.setAttribute("aria-current", "location");
           }
         });
       },
@@ -213,19 +242,31 @@
   /* ---------- interactive terminal ---------- */
   var termLog = document.getElementById("termLog");
   var termInput = document.getElementById("termInput");
+  var termPromptEl = document.getElementById("termPrompt");
 
   if (termLog && termInput) {
+    var PROMPT_HTML =
+      '<span class="p-user">kashyap</span><span class="p-at">@</span>' +
+      '<span class="p-host">sra</span><span class="p-path">:~$</span>';
+
+    if (termPromptEl) termPromptEl.innerHTML = PROMPT_HTML;
+
+    var history = [];
+    var historyIndex = -1;
+
     var COMMANDS = {
       help: function () {
         return [
           "available commands:",
-          "  about      : who i am",
-          "  projects   : what i've built",
-          "  now        : what i'm working on",
-          "  contact    : how to reach me",
-          "  banner     : reprint the header",
-          "  clear      : clear this terminal",
-          "  sudo ...   : nice try"
+          "  about      who i am",
+          "  projects   what i've built",
+          "  now        what i'm working on",
+          "  contact    how to reach me",
+          "  whoami     just the name",
+          "  clear      clear this terminal",
+          "  sudo ...   nice try",
+          "",
+          "tab autocompletes · up/down walks history."
         ].join("\n");
       },
       about: function () {
@@ -235,13 +276,14 @@
         return "BlazeScript is a programming language with its frontend written from scratch\nin C++ and its backend powered by LLVM. github.com/kashyap404/BlazeScript";
       },
       now: function () {
-        return "Thinking about a compact, structured way to represent hardware designs.\nThe goal is a format an LLM agent can parse in a fraction of the tokens raw\nVerilog takes. Still early, reading up on Google XLS, HLS, and Cornell CAPRA.";
+        return [
+          "two threads right now:",
+          "  regaware  register-aware modulo scheduling",
+          "  bmc       verifying designs before netlist generation"
+        ].join("\n");
       },
       contact: function () {
         return "github.com/kashyap404\nlinkedin.com/in/kashyap-agarwal-04642b395";
-      },
-      banner: function () {
-        return "kashyap agarwal\nEE undergrad, VJTI";
       },
       whoami: function () {
         return "kashyap agarwal";
@@ -252,57 +294,111 @@
       }
     };
 
-    function printLine(text, cls) {
+    function scrollToEnd() {
+      if (prefersReduced) {
+        termLog.scrollTop = termLog.scrollHeight;
+      } else {
+        termLog.scrollTo({ top: termLog.scrollHeight, behavior: "smooth" });
+      }
+    }
+
+    function makeLine(text, cls) {
       var div = document.createElement("div");
       div.className = "term-line" + (cls ? " " + cls : "");
       div.textContent = text;
+      return div;
+    }
+
+    function printBlock(lines, cls) {
+      lines.forEach(function (text, i) {
+        var div = makeLine(text, cls);
+        if (i > 0 && !prefersReduced) {
+          div.style.animationDelay = Math.min(i * 16, 160) + "ms";
+        }
+        termLog.appendChild(div);
+      });
+      scrollToEnd();
+    }
+
+    function echoCommand(text) {
+      var div = document.createElement("div");
+      div.className = "term-line echo";
+
+      var prompt = document.createElement("span");
+      prompt.className = "term-prompt";
+      prompt.innerHTML = PROMPT_HTML;
+
+      div.appendChild(prompt);
+      div.appendChild(document.createTextNode(" " + text));
       termLog.appendChild(div);
-      termLog.scrollTop = termLog.scrollHeight;
     }
 
     function runCommand(raw) {
       var input = raw.trim();
       if (!input) return;
 
-      var echo = document.createElement("div");
-      echo.className = "term-line echo";
-      echo.textContent = input;
-      termLog.appendChild(echo);
+      echoCommand(input);
+      history.push(input);
+      historyIndex = history.length;
 
-      var cmd = input.split(/\s+/)[0].toLowerCase();
+      var parts = input.split(/\s+/);
+      var cmd = parts[0].toLowerCase();
+      var args = parts.slice(1);
 
       if (cmd === "sudo") {
-        printLine("nice try. permission denied.", "err");
+        printBlock(["nice try. permission denied."], "err");
       } else if (COMMANDS[cmd]) {
-        var out = COMMANDS[cmd]();
-        if (out) printLine(out);
+        var out = COMMANDS[cmd](args);
+        if (out) printBlock(String(out).split("\n"));
       } else {
-        printLine("command not found: " + cmd + " (try 'help')", "err");
+        printBlock(["command not found: " + cmd + " (try 'help')"], "err");
       }
 
-      termLog.scrollTop = termLog.scrollHeight;
+      scrollToEnd();
     }
 
-    var history = [];
-    var historyIndex = -1;
+    function moveCaretToEnd() {
+      termInput.selectionStart = termInput.selectionEnd = termInput.value.length;
+    }
+
+    var TERM_NAMES = Object.keys(COMMANDS).concat(["sudo"]);
+
+    function completeInput() {
+      var value = termInput.value;
+
+      if (!value.trim()) {
+        printBlock([TERM_NAMES.slice().sort().join("  ")], "muted");
+        return;
+      }
+
+      var cmd = value.trim().toLowerCase();
+      if (/\s/.test(cmd)) return;
+
+      var matches = TERM_NAMES.filter(function (c) { return c.indexOf(cmd) === 0; });
+      if (matches.length === 1) {
+        termInput.value = matches[0] + " ";
+      } else if (matches.length > 1) {
+        printBlock([matches.sort().join("  ")], "muted");
+      }
+
+      moveCaretToEnd();
+    }
 
     termInput.addEventListener("keydown", function (e) {
       if (e.key === "Enter") {
         var val = termInput.value;
-        if (val.trim()) {
-          history.push(val);
-          historyIndex = history.length;
-        }
         runCommand(val);
         termInput.value = "";
+        historyIndex = history.length;
       } else if (e.key === "ArrowUp") {
+        e.preventDefault();
         if (historyIndex > 0) {
           historyIndex--;
           termInput.value = history[historyIndex];
-          setTimeout(function () { termInput.selectionStart = termInput.selectionEnd = termInput.value.length; });
+          moveCaretToEnd();
         }
-        e.preventDefault();
       } else if (e.key === "ArrowDown") {
+        e.preventDefault();
         if (historyIndex < history.length - 1) {
           historyIndex++;
           termInput.value = history[historyIndex];
@@ -310,19 +406,32 @@
           historyIndex = history.length;
           termInput.value = "";
         }
+        moveCaretToEnd();
+      } else if (e.key === "Tab") {
         e.preventDefault();
+        completeInput();
+      } else if (e.ctrlKey && (e.key === "l" || e.key === "L")) {
+        e.preventDefault();
+        termLog.innerHTML = "";
+      } else if (e.ctrlKey && (e.key === "c" || e.key === "C")) {
+        e.preventDefault();
+        if (termInput.value) {
+          echoCommand(termInput.value + "^C");
+          termInput.value = "";
+        }
       }
     });
 
     var termElement = document.getElementById("term");
     if (termElement) {
       termElement.addEventListener("click", function () {
+        if (String(window.getSelection()) !== "") return;
         termInput.focus();
       });
     }
   }
 
-  /* smooth-scroll fallback for the "now" jump link inside prose */
+  /* smooth-scroll fallback for same-page anchor links */
   document.querySelectorAll('a[href^="#"]').forEach(function (a) {
     a.addEventListener("click", function (e) {
       var target = document.querySelector(a.getAttribute("href"));
