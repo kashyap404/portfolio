@@ -1,1 +1,0 @@
-GitHub PAT authentication test
