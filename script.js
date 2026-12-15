@@ -283,7 +283,7 @@
         ].join("\n");
       },
       contact: function () {
-        return "github.com/kashyap404\nlinkedin.com/in/kashyap-agarwal-04642b395";
+        return "github.com/kashyap404\nlinkedin.com/in/kashyap-agarwal-04642b395\nx.com/Complexity266";
       },
       whoami: function () {
         return "kashyap agarwal";
